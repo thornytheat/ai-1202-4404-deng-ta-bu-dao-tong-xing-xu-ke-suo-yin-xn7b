@@ -28,5 +28,9 @@
 | TRAP-50 | 两个通道原始分数尺度不同 | 原始分值较大的路线盖过其他候选 | 按名次融合并用固定输入对账 | `src/beaconpermit/entrance_lookup/matching.py` | `tests/test_entrance_lookup.py::TestRecall::test_reciprocal_rank_resists_raw_score_scale` |
 | TRAP-53 | 无关的长查询和当前请求混跑 | 跨请求状态影响当前分数 | 每个查询用自己的词集合与上下文 | `src/beaconpermit/entrance_lookup/service.py` | `tests/test_entrance_lookup.py::TestRecall::test_prior_query_does_not_change_scores_for_current_request` |
 | TRAP-54 | 更新词典、目录或权限后继续使用旧回执 | 新版本仍返回旧候选或旧证据 | 为索引键和回执绑定上游版本 | `src/beaconpermit/entry_notice/audit.py` | `tests/test_entry_notice.py::TestReceipt::test_stale_receipt_rejected_even_on_repeat` |
+| TRAP-55 | 测风记录撤回后迟到原始行或重试再次入库 | 只删除当前数组行，后续合并又恢复 | 观测快照保存撤回墓碑，摄入时按记录键/选择器拒绝匹配行 | `src/beaconpermit/gust_observations/history.py` `src/beaconpermit/gust_observations/contracts.py` | `tests/test_wind_governance.py::TestWindCorrectionRetestScope::test_withdrawn_record_late_copy_and_retry_cannot_revive_and_history_replays` |
+| TRAP-56 | 补正或撤回后按原时点复查 | 用当前版本重算并覆盖旧依据 | edition 按 `at` 不可变读取，另提供 `mode=frozen` 原始回执 | `src/beaconpermit/desk.py` `src/beaconpermit/server.py` | `tests/test_wind_governance.py::TestWindCorrectionRetestScope::test_withdrawn_record_late_copy_and_retry_cannot_revive_and_history_replays` |
+| TRAP-57 | 首批命中均因阵风被挡 | 只在首页候选内裁决，无结果即失败 | 风挡触发同查询 broad 召回，重算补正与准入并记录救回来源 | `src/beaconpermit/desk.py` `src/beaconpermit/entrance_lookup/service.py` | `tests/test_wind_governance.py::TestWindCorrectionRetestScope::test_receipt_gives_corrected_basis_scope_and_broad_rescue` |
+| TRAP-58 | 同一时刻读数分列停发线且邻口共用来源 | 平均掉冲突、只按入口拦截，或按行政区大面积停发 | 保留逐条补正证据，按来源血缘划定范围并做风险分层 | `src/beaconpermit/gust_observations/review.py` `src/beaconpermit/access_windows/selection.py` | `tests/test_wind_governance.py::TestRetestScopePrecision::test_shared_source_is_traced_but_independent_corroboration_avoids_blanket_hold` |
 
 版本、金额和数量均以响应中的来源数据复核。单候选倒排分数与解析式对账，放大一路分数后名次融合结果须保持稳定。

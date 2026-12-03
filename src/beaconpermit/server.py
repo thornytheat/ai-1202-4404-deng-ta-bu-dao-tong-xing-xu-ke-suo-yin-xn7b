@@ -87,6 +87,11 @@ class JSONHandler(BaseHTTPRequestHandler):
         if route.startswith('/api/admin/'):
             self.server.principal(auth,operator=True)
             action = route[11:]
+            if self.command == 'POST' and action in {
+                'observations/withdraw', 'observations/withdrawal',
+                'wind-observations/withdraw', 'wind-observations/withdrawal',
+            }:
+                action = 'wind_withdrawal'
             match self.command, action:
                 case 'GET','editions':
                     return registry.editions()
@@ -110,7 +115,13 @@ class JSONHandler(BaseHTTPRequestHandler):
                     ids = query.get('request_id',())
                     if len(ids) != 1:
                         raise Problem('invalid_request_id','receipt id required',400)
-                    return registry.receipt(principal,ids[0])
+                    mode = query.get('mode', ('current',))[0]
+                    replay = query.get('replay', ('0',))[0]
+                    if replay in ('1', 'true', 'frozen'):
+                        mode = 'frozen'
+                    if mode not in ('current', 'frozen', 'replay'):
+                        raise Problem('invalid_replay_mode', 'mode must be current or frozen', 400)
+                    return registry.receipt(principal,ids[0],mode=mode)
         raise Problem('route_missing','follow GET /routes',404)
 
     def respond(self):

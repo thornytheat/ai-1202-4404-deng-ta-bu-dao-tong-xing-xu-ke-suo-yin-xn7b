@@ -1,7 +1,5 @@
 from collections import Counter
-from dataclasses import replace
-from itertools import groupby
-from math import log1p
+from math import isfinite
 
 from .contracts import AccessWindowsDecision, AccessWindowsLine
 
@@ -49,15 +47,71 @@ def plan(entrance_candidates, view, settings):
     return decide(entrance_candidates, view, settings)
 
 
-def decide(entrance_candidates, view, settings):
-    def safe(item):
-        return item.feature.value < settings['gust_limit'] or 'sheltered' in item.entry.inspection_markers
+def wind_block_code(item, settings):
+    """Return a typed wind rejection code, or None when the wind rule passes."""
+    if 'sheltered' in item.entry.inspection_markers:
+        return None
+    feature = item.feature
+    review = feature.review or {}
+    if review.get('scope_hold') or review.get('local_hold'):
+        status = review.get('status')
+        if status == 'split_on_stop_line':
+            return 'wind_boundary_conflict'
+        if status == 'near_stop_line':
+            return 'wind_boundary_margin'
+        return 'wind_retest_required'
+    if not isfinite(feature.value):
+        return 'invalid_wind_feature'
+    if feature.value >= settings['gust_limit']:
+        return 'gust_limit_exceeded'
+    return None
 
-    admitted = [item for item in entrance_candidates if safe(item) and item.entry.entry_until - view.at >= settings['minimum_visit']]
+
+def screening_record(item, view, settings, code):
+    review = item.feature.review or {}
+    return {
+        'identifier': item.entrance_ref,
+        'wind_value_kmh': item.feature.value,
+        'corrected_value_kmh': item.feature.corrected_value if item.feature.corrected_value is not None else item.feature.value,
+        'conservative_value_kmh': (item.feature.correction or {}).get('conservative_value_kmh'),
+        'wind_status': review.get('status'),
+        'source_keys': sorted({
+            reading['source_key'] for reading in (item.feature.correction or {}).get('readings', ())
+        }) or [source for source, _sample in item.feature.observations],
+        'sheltered': 'sheltered' in item.entry.inspection_markers,
+        'seconds_until_close': item.entry.entry_until - view.at,
+        'disposition': code or 'eligible',
+        'reason': code,
+    }
+
+
+def decide(entrance_candidates, view, settings):
+    admitted = []
+    rejection_counts = Counter()
+    screening = []
+    for item in entrance_candidates:
+        wind_code = wind_block_code(item, settings)
+        time_code = None
+        if item.entry.entry_until - view.at < settings['minimum_visit']:
+            time_code = 'minimum_visit_remaining'
+        code = wind_code or time_code
+        screening.append(screening_record(item, view, settings, code))
+        if code is None:
+            admitted.append(item)
+        else:
+            rejection_counts[code] += 1
+
     itinerary = ordered(admitted, lambda item: (item.feature.value, -(item.entry.entry_until - view.at)))
     leaves = placed(itinerary, view.limit, view.demand.amount, 'coastal_window_available')
-    return AccessWindowsDecision(leaves, 'entrances_open' if leaves else 'entry_suspended',
-                    reasons={'wind_or_limited_time': len(entrance_candidates) - len(admitted)})
+    details = {
+        'screening': sorted(screening, key=lambda row: row['identifier']),
+        'rejection_reasons': dict(sorted(rejection_counts.items())),
+    }
+    return AccessWindowsDecision(
+        leaves, 'entrances_open' if leaves else 'entry_suspended',
+        reasons={'wind_or_limited_time': len(entrance_candidates) - len(admitted)},
+        details=details,
+    )
 
 
 def explain(plan, entrance_candidates, view):

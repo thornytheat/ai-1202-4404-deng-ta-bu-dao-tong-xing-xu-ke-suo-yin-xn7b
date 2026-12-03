@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 from time import time
 
@@ -8,6 +9,7 @@ from .coastal_closures.contracts import CoastalClosuresDemand
 from .coastal_closures.service import CoastalClosuresRestrictions
 from .entrance_lookup.service import EntranceLookupFinder
 from .gust_observations.service import GustObservationsObservations, freshness, selection_counts
+from .gust_observations.review import build_retest_scope
 from .access_windows.service import AccessWindowsDeskDecision
 from .entry_notice.contracts import EntryNoticeBinding
 from .entry_notice.service import EntryNoticeReceipts
@@ -29,7 +31,14 @@ class PermitDesk:
         self.experiments = None
         self.commands = {'stage': self.catalog.stage, 'publish': self.catalog.publish, 'restore': self.catalog.restore,
                          'lexicon': self.rewrite.update, 'restrictions': self.policies.update,
-                         'observations': self.features.append}
+                         'observations': self.features.append,
+                         'wind_withdrawal': self.features.withdraw,
+                         'wind_withdraw': self.features.withdraw,
+                         'wind_observation_withdrawal': self.features.withdraw,
+                         'observation_withdrawal': self.features.withdraw,
+                         'observations_withdraw': self.features.withdraw,
+                         'withdraw_observation': self.features.withdraw_observation,
+                         'withdraw_wind_observation': self.features.withdraw}
         self.streams = ['catalog', 'lexicon', 'restrictions', 'observations']
         if self.experiments is not None:
             self.streams.append('experiments')
@@ -107,11 +116,13 @@ class PermitDesk:
         results = self.finder.search(permit_terms,clearance.accepted,versions)
         relevant = {card.entrance_ref for card in results.matches}
         entrance_candidates = tuple(filter(lambda item: item.entrance_ref in relevant,clearance.accepted))
-        clearance_signals, feature_map = self.features.at(journal,entrance_candidates,instant)
-        versions.update(observations=clearance_signals)
-        pass_selection = self.decide_live(journal, actor_request, permit, live, versions, seen, permit_terms, results, entrance_candidates, feature_map)
-        binding = EntryNoticeBinding(versions,live,results.context_key)
-        return self.receipts.write(journal,ranger_principal,permit,digest,permit_terms,results,clearance,pass_selection,binding)
+        observation_marker, feature_map = self.features.at(journal,entrance_candidates,instant)
+        pass_selection, final_results, feature_map = self.decide_live(
+            journal, actor_request, permit, live, versions, seen, permit_terms, results,
+            entrance_candidates, feature_map, clearance.accepted)
+        versions['observations'] = observation_marker
+        binding = EntryNoticeBinding(versions,live,final_results.context_key)
+        return self.receipts.write(journal,ranger_principal,permit,digest,permit_terms,final_results,clearance,pass_selection,binding)
 
 
     def previous_turn(self, journal, reader, permit, now, versions):
@@ -124,23 +135,88 @@ class PermitDesk:
             raise Problem('invalid_conversation','previous turn must refer to same earlier subject',409)
         return checked['context_terms']
 
-    def decide_live(self, coastal_registry_transaction, permit_demand, permit, live, revisions, now, words, recall, entrance_entries, values):
+    def decide_live(self, coastal_registry_transaction, permit_demand, permit, live, revisions, now,
+                    words, recall, entrance_entries, values, eligible_entries=None):
         when = permit['at']
         trail_head_events = self.receipts.history(coastal_registry_transaction, permit_demand.actor, permit['subject'], when)
         trial = self.experiments
         control = trial.assignment(coastal_registry_transaction, permit, permit_demand, when, now) if trial else None
+        values, wind_review = build_retest_scope(values, entrance_entries, self.settings)
         picked = self.decider.choose(entrance_entries,recall.matches,values,words,permit_demand,permit,when,trail_head_events,control)
+
+        final_recall = recall
+        if not picked.lines and self._wind_blocked(picked):
+            # The first rank page is exhausted by wind safety.  Expand the same
+            # query through the full admissible catalog instead of returning a
+            # generic wind suspension or falling back to stale results.
+            broad_entries_pool = tuple(eligible_entries or entrance_entries)
+            broad_recall = self.finder.search(words, broad_entries_pool, revisions, broad=True)
+            broad_refs = {match.entrance_ref for match in broad_recall.matches}
+            broad_entries = tuple(item for item in broad_entries_pool if item.entrance_ref in broad_refs)
+            _marker, broad_values = self.features.at(coastal_registry_transaction, broad_entries, when)
+            broad_values, broad_review = build_retest_scope(broad_values, broad_entries, self.settings)
+            broad_picked = self.decider.choose(
+                broad_entries, broad_recall.matches, broad_values, words, permit_demand, permit,
+                when, trail_head_events, control)
+            expansion = {
+                'trigger': 'first_batch_wind_blocked',
+                'initial_match_count': len(recall.matches),
+                'initial_rejection_reasons': picked.details.get('rejection_reasons', {}),
+                'initial_rejected_refs': [row['identifier'] for row in picked.details.get('screening', [])
+                                          if row['disposition'] != 'eligible'],
+                'expanded_match_count': len(broad_recall.matches),
+                'expanded_rejection_reasons': broad_picked.details.get('rejection_reasons', {}),
+                'rescued_refs': [line.candidate.entrance_ref for line in broad_picked.lines],
+                'rule': 'broad recall preserves query relevance and reapplies corrected wind, visit, and capacity rules',
+            }
+            broad_picked.details['recall_expansion'] = expansion
+            picked = broad_picked
+            final_recall = broad_recall
+            values = broad_values
+            wind_review = broad_review
+
+        wind_review['recommendation'] = {
+            'status': picked.status,
+            'requested_amount': permit['amount'],
+            'recommended_refs': [line.candidate.entrance_ref for line in picked.lines],
+            'pending_retest_refs': wind_review.get('pending_retest', []),
+            'rescued_refs': picked.details.get('recall_expansion', {}).get('rescued_refs', []),
+            'basis': wind_review.get('evidence', []),
+        }
+        picked.details['wind_review'] = wind_review
+        picked.details['signal_summary'] = selection_counts(values)
+        picked.details['signal_freshness'] = freshness(values,self.settings['feature_ttl'])
         if trial and picked.lines:
             revisions['experiments'] = live['experiments']
             trial.log_display(coastal_registry_transaction,control,picked.details['routing'],now)
-        picked.details['signal_summary'] = selection_counts(values)
-        picked.details['signal_freshness'] = freshness(values,self.settings['feature_ttl'])
-        return picked
+        return picked, final_recall, values
 
-    def receipt(self, ranger, request_id):
+    @staticmethod
+    def _wind_blocked(decision):
+        wind_codes = {
+            'gust_limit_exceeded', 'wind_boundary_conflict', 'wind_boundary_margin',
+            'wind_retest_required', 'invalid_wind_feature',
+        }
+        return bool(wind_codes & set(decision.details.get('rejection_reasons', {})))
+
+    def receipt(self, ranger, request_id, mode='current'):
         with self.ledger.transaction() as coastal_registry_transaction:
             now = self.clock()
-            itinerary_result = self.receipts.retrieve(coastal_registry_transaction, ranger, key(request_id, 'request_id'), self._live(coastal_registry_transaction, now))
+            request_id = key(request_id, 'request_id')
+            if mode in ('frozen', 'replay'):
+                stored = coastal_registry_transaction.receipt(ranger, request_id)
+                if stored is None:
+                    raise Problem('receipt_missing', 'no receipt for the current reader', 404)
+                _digest, result = stored
+                result = json.loads(json.dumps(result, ensure_ascii=False))
+                result['replay'] = {
+                    'mode': 'frozen_original_receipt',
+                    'request_id': request_id,
+                    'as_of': result.get('as_of'),
+                    'note': 'The stored receipt and its corrected-wind evidence are immutable; current editions do not rewrite it.',
+                }
+                return result
+            itinerary_result = self.receipts.retrieve(coastal_registry_transaction, ranger, request_id, self._live(coastal_registry_transaction, now))
             return self.receipts.recheck(coastal_registry_transaction, itinerary_result, ranger, now, self.catalog, self.policies)
 
     def feedback(self, ranger, pass_form):

@@ -25,7 +25,7 @@ python3 -m beaconpermit versions
 python3 -m beaconpermit serve --seed
 ```
 
-`--input` 可以读取由 `working_register.json` 的 `query` 对象另存的请求。`load` 接收登记、签发、恢复、词典、限制和观测 JSON。
+`--input` 可以读取由 `working_register.json` 的 `query` 对象另存的请求。`load` 接收登记、签发、恢复、词典、限制和观测 JSON。测风记录撤回可提交 `wind_withdrawal` 文档（`record_id` 或记录字段选择器）；`receipt <request_id> --frozen` 可回读不可变的原回执，用于按原时点审计补正前依据。
 
 ## Compose
 

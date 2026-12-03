@@ -59,6 +59,10 @@ class TestBusinessEntry(unittest.TestCase):
             self.assertEqual(status,200)
             self.assertEqual(ordinary['outcome'],'entrances_open')
             self.assertGreater(len(ordinary['trail_entrances']),0)
+            frozen_before = ask(site, ROOT_ROUTE + '/receipt?request_id=first-look&mode=frozen')
+            self.assertEqual(frozen_before[0], 200)
+            self.assertEqual(frozen_before[1]['replay']['mode'], 'frozen_original_receipt')
+            self.assertEqual(ask(site, ROOT_ROUTE+'/receipt?request_id=first-look')[0],200)
             self.assertEqual(ask(site,'/api/admin/editions')[0],401)
             self.assertEqual(ask(site,'/api/admin/editions',token='terminal-operator')[0],200)
             report = follow_changes(self.desk, self.modified)
@@ -69,6 +73,11 @@ class TestBusinessEntry(unittest.TestCase):
             self.assertEqual(modified['binding']['query_editions']['catalog']['generation'],2)
             self.assertNotEqual(ordinary['binding']['retrieval_key'], modified['binding']['retrieval_key'])
             self.assertEqual(ask(site, ROOT_ROUTE+'/receipt?request_id=first-look')[0],409)
+            frozen_after = ask(site, ROOT_ROUTE+'/receipt?request_id=first-look&replay=1')
+            self.assertEqual(frozen_after[0],200)
+            self.assertEqual(frozen_after[1]['replay']['mode'],'frozen_original_receipt')
+            self.assertEqual([item['identifier'] for item in frozen_after[1]['trail_entrances']],
+                             [item['identifier'] for item in ordinary['trail_entrances']])
             self.assertEqual(ask(site, ROOT_ROUTE+'/receipt?request_id=after-feed')[1],modified)
 
     def test_cli_walkthrough_runs_the_same_path(self):

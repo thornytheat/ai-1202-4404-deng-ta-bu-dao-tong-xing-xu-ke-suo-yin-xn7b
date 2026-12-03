@@ -16,12 +16,23 @@ def assemble(permit, permit_terms, entrance_hits, footway_review, pass_record, b
     views = itinerary_result.pop('items')
     receipts['trail_entrances'] = views
     receipts['selection'] = lookup(views,permit,itinerary_result)
+    wind_review = pass_record.details.get('wind_review')
+    if wind_review is not None:
+        receipts['wind_review'] = wind_review
+        receipts['wind_correction'] = {
+            'recommendation': wind_review.get('recommendation'),
+            'scope_policy': wind_review.get('policy'),
+            'evidence': wind_review.get('evidence'),
+            'retest_scope': wind_review.get('scope_groups'),
+            'pending_retest': wind_review.get('pending_retest'),
+        }
     receipts['binding'] = binding.describe()
     receipts['rejected'] = footway_review.reasons
     receipts['retrieval'] = dict(fallback=entrance_hits.reason,channels=entrance_hits.channels,diagnostics=entrance_hits.diagnostics)
     receipts['query'] = {key:clearance_value for key,clearance_value in zip(('normalized','replacements','anchors'),(permit_terms.text,permit_terms.replacements,permit_terms.anchors))}
     receipts['context_terms'] = list(dict.fromkeys(permit_terms.terms+permit_terms.context_terms))
     receipts['referenced_receipt'] = permit.get('from_request') if permit_terms.continuation else None
+    receipts['request_snapshot'] = dict(permit)
     return receipts
 
 

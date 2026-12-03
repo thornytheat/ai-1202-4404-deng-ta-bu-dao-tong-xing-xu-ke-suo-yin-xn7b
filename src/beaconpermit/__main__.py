@@ -34,11 +34,16 @@ def parser():
     receipt = commands.add_parser('receipt', help='read a decision while its original editions remain valid')
     receipt.add_argument('request_id')
     receipt.add_argument('--actor', default='reader')
+    receipt.add_argument('--frozen', action='store_true', help='return the immutable original receipt for audit/replay')
     feedback = commands.add_parser('feedback', help='record an action about a presented result')
     feedback.add_argument('input', type=Path)
     feedback.add_argument('--actor', default='reader')
     upload = commands.add_parser('load', help='apply a versioned operational document')
-    upload.add_argument('operation', choices=('stage', 'publish', 'restore', 'lexicon', 'restrictions', 'observations'))
+    upload.add_argument('operation', choices=('stage', 'publish', 'restore', 'lexicon', 'restrictions',
+                                              'observations', 'wind_withdrawal', 'wind_withdraw',
+                                              'wind_observation_withdrawal', 'observation_withdrawal',
+                                              'observations_withdraw', 'withdraw_observation',
+                                              'withdraw_wind_observation'))
     upload.add_argument('input', type=Path)
     return root
 
@@ -72,7 +77,8 @@ def command(args):
     operations = {
         'seed':lambda: {'seeded':stage_initial(engine,load_scenario()),'editions':engine.editions()},
         'versions':engine.editions,
-        'receipt':lambda: engine.receipt(args.actor,args.request_id),
+        'receipt': lambda: engine.receipt(args.actor,args.request_id,
+                                          mode='frozen' if args.frozen else 'current'),
         'feedback':lambda:engine.feedback(args.actor,document(args.input)),
         'load':lambda:engine.manage(args.operation,document(args.input)),
     }
